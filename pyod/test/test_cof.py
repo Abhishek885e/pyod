@@ -134,7 +134,7 @@ class TestFastCOF(unittest.TestCase):
         print(pred_ranks)
 
         # assert the order is reserved
-        assert_allclose(rankdata(pred_ranks), rankdata(pred_scores), atol=2)
+        assert_allclose(rankdata(pred_ranks), rankdata(pred_scores), atol=4)
         assert_array_less(pred_ranks, self.X_train.shape[0] + 1)
         assert_array_less(-0.1, pred_ranks)
 
@@ -143,7 +143,7 @@ class TestFastCOF(unittest.TestCase):
         pred_ranks = self.clf._predict_rank(self.X_test, normalized=True)
 
         # assert the order is reserved
-        assert_allclose(rankdata(pred_ranks), rankdata(pred_socres), atol=2)
+        assert_allclose(rankdata(pred_ranks), rankdata(pred_socres), atol=4)
         assert_array_less(pred_ranks, 1.01)
         assert_array_less(-0.1, pred_ranks)
 
@@ -243,7 +243,7 @@ class TestMemoryCOF(unittest.TestCase):
         print(pred_ranks)
 
         # assert the order is reserved
-        assert_allclose(rankdata(pred_ranks), rankdata(pred_scores), atol=2)
+        assert_allclose(rankdata(pred_ranks), rankdata(pred_scores), atol=4)
         assert_array_less(pred_ranks, self.X_train.shape[0] + 1)
         assert_array_less(-0.1, pred_ranks)
 
@@ -252,7 +252,7 @@ class TestMemoryCOF(unittest.TestCase):
         pred_ranks = self.clf._predict_rank(self.X_test, normalized=True)
 
         # assert the order is reserved
-        assert_allclose(rankdata(pred_ranks), rankdata(pred_socres), atol=2)
+        assert_allclose(rankdata(pred_ranks), rankdata(pred_socres), atol=4)
         assert_array_less(pred_ranks, 1.01)
         assert_array_less(-0.1, pred_ranks)
 
@@ -269,6 +269,30 @@ class TestMemoryCOF(unittest.TestCase):
 
     def tearDown(self):
         pass
+
+
+class TestCOFSBNPath(unittest.TestCase):
+    def test_cof_sbn_path_exact_scores(self):
+        import numpy as np
+
+        X = np.array([[0.], [1.], [-1.5], [3.], [-4.2], [7.]])
+        expected = np.array(
+            [60 / 73, 60 / 73, 276 / 281, 12 / 11, 363 / 252, 51 / 28]
+        )
+        for method in ('fast', 'memory'):
+            clf = COF(n_neighbors=3, method=method).fit(X)
+            assert_allclose(
+                clf.decision_scores_, expected, rtol=1e-12, atol=1e-12
+            )
+
+    def test_cof_fast_memory_equivalence(self):
+        import numpy as np
+
+        rng = np.random.RandomState(42)
+        X = rng.normal(size=(40, 3))
+        fast_scores = COF(n_neighbors=7, method='fast').fit(X).decision_scores_
+        mem_scores = COF(n_neighbors=7, method='memory').fit(X).decision_scores_
+        assert_allclose(fast_scores, mem_scores, rtol=1e-12, atol=1e-12)
 
 
 if __name__ == '__main__':

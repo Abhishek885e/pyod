@@ -6,11 +6,9 @@
 
 
 import warnings
-from operator import itemgetter
 
 import numpy as np
-from scipy.spatial import distance_matrix
-from scipy.spatial import minkowski_distance
+from scipy.spatial.distance import cdist
 from sklearn.utils import check_array
 
 from .base import BaseDetector
@@ -147,41 +145,56 @@ class COF(BaseDetector):
             raise ValueError(
                 "method should be set to either \'fast\' or \'memory\'. Got %s" % self.method)
 
+    @staticmethod
+    def _sbn_weights(k):
+        """Return COF average chaining distance weights for k neighbors."""
+        neighbor_add1 = k + 1
+        steps = np.arange(1, k + 1, dtype=np.float64)
+        return (2.0 * (neighbor_add1 - steps)) / (neighbor_add1 * k)
+
     def _cof_memory(self, X):
         """
         Connectivity-Based Outlier Factor (COF) Algorithm
         This function is called internally to calculate the
         Connectivity-Based Outlier Factor (COF) as an outlier
         score for observations.
-        This function uses a memory efficient implementation at the cost of 
+        This function uses a memory efficient implementation at the cost of
         speed.
         :return: numpy array containing COF scores for observations.
                  The greater the COF, the greater the outlierness.
         """
-        # dist_matrix = np.array(distance_matrix(X, X))
-        sbn_path_index = np.zeros((X.shape[0], self.n_neighbors_),
-                                  dtype=np.int64)
-        ac_dist, cof_ = np.zeros((X.shape[0])), np.zeros((X.shape[0]))
-        for i in range(X.shape[0]):
-            # sbn_path = np.argsort(dist_matrix[i])
-            sbn_path = np.argsort(minkowski_distance(X[i, :], X, p=2))
-            sbn_path_index[i, :] = sbn_path[1: self.n_neighbors_ + 1]
-            cost_desc = np.zeros((self.n_neighbors_))
-            for j in range(self.n_neighbors_):
-                # cost_desc.append(
-                #    np.min(dist_matrix[sbn_path[j + 1]][sbn_path][:j + 1]))
-                cost_desc[j] = np.min(
-                    minkowski_distance(X[sbn_path[j + 1]], X, p=2)[sbn_path][
-                    :j + 1])
-            acd = np.zeros((self.n_neighbors_))
-            for _h, cost_ in enumerate(cost_desc):
-                neighbor_add1 = self.n_neighbors_ + 1
-                acd[_h] = ((2. * (neighbor_add1 - (_h + 1))) / (
-                        neighbor_add1 * self.n_neighbors_)) * cost_
-            ac_dist[i] = np.sum(acd)
-        for _g in range(X.shape[0]):
-            cof_[_g] = (ac_dist[_g] * self.n_neighbors_) / np.sum(
-                ac_dist[sbn_path_index[_g]])
+        n_samples = X.shape[0]
+        k = self.n_neighbors_
+        weights = self._sbn_weights(k)
+        sbn_path_index = np.zeros((n_samples, k), dtype=np.int64)
+        ac_dist = np.zeros(n_samples, dtype=np.float64)
+        cof_ = np.zeros(n_samples, dtype=np.float64)
+
+        for i in range(n_samples):
+            dists_from_i = np.linalg.norm(X - X[i], axis=1)
+            order = np.argsort(dists_from_i, kind='stable')
+            knn = order[order != i][:k]
+
+            remaining = knn.copy()
+            min_dist_to_set = dists_from_i[remaining].copy()
+            cost_desc = np.zeros(k, dtype=np.float64)
+
+            for j in range(k):
+                idx = int(np.argmin(min_dist_to_set))
+                cost_desc[j] = min_dist_to_set[idx]
+                next_node = remaining[idx]
+                sbn_path_index[i, j] = next_node
+
+                if j + 1 < k:
+                    remaining = np.delete(remaining, idx)
+                    min_dist_to_set = np.delete(min_dist_to_set, idx)
+                    dists_next = np.linalg.norm(X[remaining] - X[next_node], axis=1)
+                    min_dist_to_set = np.minimum(min_dist_to_set, dists_next)
+
+            ac_dist[i] = np.dot(weights, cost_desc)
+
+        for _g in range(n_samples):
+            cof_[_g] = (ac_dist[_g] * k) / np.sum(ac_dist[sbn_path_index[_g]])
         return np.nan_to_num(cof_)
 
     def _cof_fast(self, X):
@@ -194,22 +207,38 @@ class COF(BaseDetector):
         :return: numpy array containing COF scores for observations.
                  The greater the COF, the greater the outlierness.
         """
-        dist_matrix = np.array(distance_matrix(X, X))
-        sbn_path_index, ac_dist, cof_ = [], [], []
-        for i in range(X.shape[0]):
-            sbn_path = np.argsort(dist_matrix[i])
-            sbn_path_index.append(sbn_path[1: self.n_neighbors_ + 1])
-            cost_desc = []
-            for j in range(self.n_neighbors_):
-                cost_desc.append(
-                    np.min(dist_matrix[sbn_path[j + 1]][sbn_path][:j + 1]))
-            acd = []
-            for _h, cost_ in enumerate(cost_desc):
-                neighbor_add1 = self.n_neighbors_ + 1
-                acd.append(((2. * (neighbor_add1 - (_h + 1))) / (
-                        neighbor_add1 * self.n_neighbors_)) * cost_)
-            ac_dist.append(np.sum(acd))
-        for _g in range(X.shape[0]):
-            cof_.append((ac_dist[_g] * self.n_neighbors_) /
-                        np.sum(itemgetter(*sbn_path_index[_g])(ac_dist)))
+        n_samples = X.shape[0]
+        k = self.n_neighbors_
+        weights = self._sbn_weights(k)
+        dist_matrix = cdist(X, X, metric='euclidean')
+        sbn_path_index = np.zeros((n_samples, k), dtype=np.int64)
+        ac_dist = np.zeros(n_samples, dtype=np.float64)
+        cof_ = np.zeros(n_samples, dtype=np.float64)
+
+        for i in range(n_samples):
+            dists_from_i = dist_matrix[i]
+            order = np.argsort(dists_from_i, kind='stable')
+            knn = order[order != i][:k]
+
+            remaining = knn.copy()
+            min_dist_to_set = dists_from_i[remaining].copy()
+            cost_desc = np.zeros(k, dtype=np.float64)
+
+            for j in range(k):
+                idx = int(np.argmin(min_dist_to_set))
+                cost_desc[j] = min_dist_to_set[idx]
+                next_node = remaining[idx]
+                sbn_path_index[i, j] = next_node
+
+                if j + 1 < k:
+                    remaining = np.delete(remaining, idx)
+                    min_dist_to_set = np.delete(min_dist_to_set, idx)
+                    min_dist_to_set = np.minimum(
+                        min_dist_to_set, dist_matrix[next_node, remaining]
+                    )
+
+            ac_dist[i] = np.dot(weights, cost_desc)
+
+        for _g in range(n_samples):
+            cof_[_g] = (ac_dist[_g] * k) / np.sum(ac_dist[sbn_path_index[_g]])
         return np.nan_to_num(cof_)
